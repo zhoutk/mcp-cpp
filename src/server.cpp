@@ -89,7 +89,14 @@ const MethodRoute* findRoute(std::string_view method) {
   return nullptr;
 }
 
+
+// Per-thread peer-gone probe (see ScopedPeerGoneProbe in server.hpp).
+thread_local const std::function<bool()>* tlPeerGoneProbe = nullptr;
 }  // namespace
+
+ScopedPeerGoneProbe::ScopedPeerGoneProbe(std::function<bool()> probe)
+    : probe_(std::move(probe)), previous_(tlPeerGoneProbe) { tlPeerGoneProbe = &probe_; }
+ScopedPeerGoneProbe::~ScopedPeerGoneProbe() { tlPeerGoneProbe = previous_; }
 
 // ---- URI templates (RFC 6570 subset) ------------------------------------------
 // Supports literal runs plus {var} (a non-empty run without '/') and {+var}
@@ -616,7 +623,11 @@ void Server::processLine(const std::string& line, ITransport& out,
     parkedCancels_.erase(std::remove(parkedCancels_.begin(), parkedCancels_.end(), key),
                          parkedCancels_.end());
   }
-  const std::function<bool()> cancelled = [cancelFlag] { return cancelFlag->load(); };
+  // A client that closes its connection mid-request has cancelled it (2026-07-28 Streamable HTTP).
+  const std::function<bool()> peerGone = tlPeerGoneProbe ? *tlPeerGoneProbe : std::function<bool()>{};
+  const std::function<bool()> cancelled = [cancelFlag, peerGone] {
+    return cancelFlag->load() || (peerGone && peerGone());
+  };
 
   // Server-to-client notifications for this request (progress, logging).
   // Best-effort: a write failure must not abort the request.

@@ -186,6 +186,21 @@ Json textResult(const std::string& text, bool isError = false);
 // automatically when the tool definition declares one).
 Json structuredResult(const Json& structured, const std::string& textForCompat = "");
 
+// Per-thread "peer gone" probe. While one is installed on the dispatching thread, every
+// request dispatched on that thread reports Ctx::isCancelled() == true once the probe
+// returns true. The HTTP transport installs one that watches the client's connection:
+// on Streamable HTTP in 2026-07-28 a client cancels by closing the request's stream.
+class ScopedPeerGoneProbe {
+ public:
+  explicit ScopedPeerGoneProbe(std::function<bool()> probe);
+  ~ScopedPeerGoneProbe();
+  ScopedPeerGoneProbe(const ScopedPeerGoneProbe&) = delete;
+  ScopedPeerGoneProbe& operator=(const ScopedPeerGoneProbe&) = delete;
+ private:
+  std::function<bool()> probe_;
+  const std::function<bool()>* previous_;
+};
+
 // ---- server --------------------------------------------------------------------
 
 class Server {
