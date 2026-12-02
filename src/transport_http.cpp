@@ -392,6 +392,9 @@ struct HttpServerTransport::Impl {
     LineCapture sink(lines);
     std::string principal;
     if (principalExtractor) principal = principalExtractor(req.get_header_value("Authorization"));
+    // On 2026-07-28 a client cancels a request by closing its response stream: surface a dropped
+    // connection to the handler through Ctx::isCancelled().
+    server::ScopedPeerGoneProbe peerGone([&req] { return req.is_connection_closed && req.is_connection_closed(); });
     server.processLine(req.body, sink, principal);
 
     if (isNotification) {
