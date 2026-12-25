@@ -837,6 +837,75 @@ TEST(HttpE2E, ProtocolRejectionInSsePathIsHttp400) {
   EXPECT_NE(res->body.find("notifications/progress"), std::string::npos);
 }
 
+// 2026-07-28 Streamable HTTP: the client cancels by closing the response
+// stream (no notifications/cancelled over HTTP). The transport must surface
+// that disconnect through Ctx::isCancelled() while the handler is still
+// running. The handler polls: this is the same cooperative model as a
+// notifications/cancelled cancel, not a way to interrupt a blocked handler.
+TEST(HttpE2E, ClientDisconnectCancelsInFlightRequest) {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> finished{false};
+  std::atomic<bool> cancelled{false};
+
+  Builder b;
+  b.name("disconnect").version("1.0");
+  b.simpleTool("wait-for-cancel", "waits for the peer to disappear",
+               [&](Ctx& c) -> McpResult<Json> {
+                 entered.store(true);
+                 for (int i = 0; i < 2000 && !c.isCancelled(); ++i) {
+                   std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                 }
+                 cancelled.store(c.isCancelled());
+                 finished.store(true);
+                 return textResult("done");
+               });
+  auto server = b.build();
+
+  HttpServerTransport http(*server);
+  auto bound = http.bind("127.0.0.1");
+  ASSERT_TRUE(bound.has_value());
+  std::thread runner([&] { (void)http.run(); });
+  for (int i = 0; i < 10000 && !http.running(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (!http.running()) {
+    http.stop();
+    runner.join();
+    FAIL() << "HTTP server never started";
+  }
+
+  httplib::Client cli("127.0.0.1", *bound);
+  cli.set_connection_timeout(5);
+  cli.set_read_timeout(15, 0);
+  httplib::Headers headers = {{"MCP-Protocol-Version", "2026-07-28"},
+                              {"Mcp-Method", "tools/call"},
+                              {"Mcp-Name", "wait-for-cancel"}};
+  const std::string body = makeModernRequestLine(
+      "disconnect-1", "tools/call", Json(R"({"name":"wait-for-cancel"})"));
+  std::thread requester([&] {
+    (void)cli.Post("/mcp", headers, body, "application/json");
+  });
+
+  for (int i = 0; i < 10000 && !entered.load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const bool reachedHandler = entered.load();
+  // A live connection is not a cancellation.
+  EXPECT_FALSE(cancelled.load());
+  // Closing the response stream is the 2026-07-28 cancellation signal. httplib's
+  // Client::stop() is its thread-safe way to shut down an in-flight connection.
+  cli.stop();
+  for (int i = 0; i < 5000 && !finished.load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  requester.join();
+
+  EXPECT_TRUE(reachedHandler) << "the wait-for-cancel handler was never entered";
+  EXPECT_TRUE(finished.load()) << "the handler did not finish after the disconnect";
+  EXPECT_TRUE(cancelled.load())
+      << "closing the HTTP response stream was not reported by isCancelled()";
+
+  http.stop();
+  runner.join();
+}
+
 TEST(HttpClientTransport, PostFailureSurfacesAsAnError) {
   // Grab an ephemeral port, then release it: connecting to it is refused.
   int deadPort = 0;

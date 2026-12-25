@@ -318,6 +318,84 @@ TEST(ServerConcurrency, CancellationIsObservedByTheMatchingRequest) {
   EXPECT_TRUE(result->result["cancelled"].isTrue());
 }
 
+// Transport seam for 2026-07-28 Streamable HTTP: a probe installed on the
+// dispatching thread is ORed into isCancelled() without any
+// notifications/cancelled message. It must be thread-local, nest correctly and
+// stop applying once its scope ends.
+TEST(ServerPeerGoneProbe, ScopedProbeCancelsOnlyTheDispatchOnItsThread) {
+  std::atomic<bool> entered{false};
+  Builder b;
+  b.simpleTool("wait", "waits for cancellation", [&](Ctx& c) -> McpResult<Json> {
+    entered.store(true);
+    for (int i = 0; i < 4000 && !c.isCancelled(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Json result;
+    result.add("cancelled", Json(c.isCancelled()));
+    return Ok(std::move(result));
+  });
+  b.simpleTool("is-cancelled", "reports isCancelled", [](Ctx& c) -> McpResult<Json> {
+    Json result;
+    result.add("cancelled", Json(c.isCancelled()));
+    return Ok(std::move(result));
+  });
+  auto server = b.build();
+
+  std::atomic<bool> peerGone{false};
+  MemTransport out({});
+  std::thread request([&] {
+    ScopedPeerGoneProbe probe([&] { return peerGone.load(); });
+    server->processLine(makeRequest("peer-gone", "tools/call", Json(R"({"name":"wait"})")), out);
+  });
+  for (int i = 0; i < 5000 && !entered.load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (!entered.load()) {
+    request.join();
+    FAIL() << "tool handler was never entered";
+  }
+  peerGone.store(true);
+  request.join();
+
+  ASSERT_EQ(out.output_.size(), 1u);
+  const ParsedMessage parsed = parseMessage(out.output_[0]);
+  const auto* result = std::get_if<JsonRpcResult>(&parsed);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(result->result["cancelled"].isTrue());
+
+  const auto probeTool = makeRequest("probe", "tools/call", Json(R"({"name":"is-cancelled"})"));
+  // After the probe is destroyed, a dispatch on this thread is not cancelled.
+  auto after = serveOnce(server, probeTool);
+  ASSERT_NE(after.result, nullptr);
+  EXPECT_FALSE(after.result->result["cancelled"].isTrue());
+
+  {
+    ScopedPeerGoneProbe outer([] { return true; });
+    auto here = serveOnce(server, probeTool);
+    ASSERT_NE(here.result, nullptr);
+    EXPECT_TRUE(here.result->result["cancelled"].isTrue());
+    {
+      ScopedPeerGoneProbe inner([] { return false; });
+      auto shadowed = serveOnce(server, probeTool);
+      ASSERT_NE(shadowed.result, nullptr);
+      EXPECT_FALSE(shadowed.result->result["cancelled"].isTrue());
+    }
+    auto restored = serveOnce(server, probeTool);
+    ASSERT_NE(restored.result, nullptr);
+    EXPECT_TRUE(restored.result->result["cancelled"].isTrue());
+
+    // The probe is thread-local: another thread's dispatch must not see it.
+    bool otherThreadSawCancel = true;
+    std::thread other([&] {
+      auto o = serveOnce(server, probeTool);
+      otherThreadSawCancel = o.result != nullptr && o.result->result["cancelled"].isTrue();
+    });
+    other.join();
+    EXPECT_FALSE(otherThreadSawCancel);
+  }
+  auto outside = serveOnce(server, probeTool);
+  ASSERT_NE(outside.result, nullptr);
+  EXPECT_FALSE(outside.result->result["cancelled"].isTrue());
+}
+
 // Server for the cancel-key tests: a tool that blocks until cancelled (or
 // 400 ms) and reports whether it observed the cancellation.
 std::shared_ptr<Server> makeWaitServer(std::atomic<bool>& entered) {

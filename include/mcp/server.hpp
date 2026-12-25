@@ -68,7 +68,9 @@ namespace server {
 struct Ctx {
   const Json& params;              // full request params (validated object)
   const RequestMeta& meta;         // decoded params._meta
-  const std::function<bool()>& isCancelled;  // true once notifications/cancelled names this request id
+  // True when the request is cancelled: notifications/cancelled named this
+  // request id, or the peer closed its Streamable HTTP response stream.
+  const std::function<bool()>& isCancelled;
 
   // Emits notifications/progress for THIS request (basic/patterns/progress.md).
   // A no-op when the request carried no params._meta.progressToken - the spec
@@ -190,6 +192,8 @@ Json structuredResult(const Json& structured, const std::string& textForCompat =
 // request dispatched on that thread reports Ctx::isCancelled() == true once the probe
 // returns true. The HTTP transport installs one that watches the client's connection:
 // on Streamable HTTP in 2026-07-28 a client cancels by closing the request's stream.
+// Probes nest: destroying this object restores the probe that was installed before
+// it. The probe callable is invoked only while the object is alive.
 class ScopedPeerGoneProbe {
  public:
   explicit ScopedPeerGoneProbe(std::function<bool()> probe);

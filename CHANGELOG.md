@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Streamable HTTP (2026-07-28): closing the request's response stream now
+  marks the in-flight request cancelled through `Ctx::isCancelled()` (the HTTP
+  transport installs `server::ScopedPeerGoneProbe` around dispatch). Long
+  handlers that poll `isCancelled()` stop without waiting for a
+  `notifications/cancelled` message, which HTTP clients do not send.
+
+- CI: the clang-18 jobs are pinned to `ubuntu-24.04` again. `ubuntu-latest`
+  moved to Ubuntu 26.04, whose image no longer ships clang-18, so every
+  clang-18 job failed at configure. The failure-log step also no longer tries
+  to commit a zero-byte log when configure failed before the build log existed.
+
 ## [0.4.0] - 2026-10-21
 
 Milestones D, E, F and G: full 2026-07-28 calibration, the reference-fed

@@ -15,9 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # ubuntu-latest moved to Ubuntu 26.04, whose image no longer ships
+        # clang-18. Pin the clang-18 jobs to the 24.04 image that provides it;
+        # the g++-13 entry still covers ubuntu-latest.
         include:
           - { os: ubuntu-latest,  cxx: g++-13,  cc: gcc-13 }
-          - { os: ubuntu-latest,  cxx: clang++-18, cc: clang-18 }
+          - { os: ubuntu-24.04,   cxx: clang++-18, cc: clang-18 }
           - { os: macos-latest,   cxx: clang++,  cc: clang }
           - { os: windows-latest, cxx: cl,       cc: cl }
     steps:
@@ -64,6 +67,12 @@ jobs:
         run: |
           git config user.name "ci-log-bot"
           git config user.email "actions@users.noreply.github.com"
+          # Configure can fail before ci-build.log exists. Committing the empty
+          # file then just pollutes master; skip the push when there is no log.
+          if [ ! -s ci-build.log ]; then
+            echo "ci-build.log is missing or empty (configure failed?)"
+            exit 0
+          fi
           tail -c 300000 ci-build.log > "$LOG_NAME" || true
           git add "$LOG_NAME"
           git commit -m "ci: attach ${RUNNER_OS}/${RUNNER_ARCH} failure log for run ${GITHUB_RUN_ID} [skip ci]"
@@ -77,7 +86,7 @@ jobs:
   # error.hpp; consumers set their own standard, so it is not ours to choose).
   cxx23:
     name: ubuntu / C++23 headers
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # the image that still ships clang-18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,7 +140,7 @@ jobs:
   # drives processLine from 16 threads and the HTTP e2e suite from 64.
   tsan:
     name: ubuntu / TSan (server + HTTP)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # the image that still ships clang-18
     permissions:
       contents: write  # the failure-log step commits the log tail to the repo
     steps:
@@ -165,6 +174,10 @@ jobs:
         run: |
           git config user.name "ci-log-bot"
           git config user.email "actions@users.noreply.github.com"
+          if [ ! -s ci-test.log ]; then
+            echo "ci-test.log is missing or empty (configure or build failed?)"
+            exit 0
+          fi
           tail -c 300000 ci-test.log > "$LOG_NAME" || true
           git add "$LOG_NAME"
           git commit -m "ci: attach TSan failure log for run ${GITHUB_RUN_ID} [skip ci]"
@@ -179,7 +192,7 @@ jobs:
   # race-free; run the suites that exercise concurrent dispatch.
   workers:
     name: ubuntu / MCP_WORKERS=4
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # the image that still ships clang-18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -204,7 +217,7 @@ jobs:
   # unconditionally (that broke this mode once already, see P0 round).
   stdio-only:
     name: ubuntu / pure stdio
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # the image that still ships clang-18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -244,7 +257,7 @@ jobs:
 
   sanitizers:
     name: ubuntu / ASan + UBSan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # the image that still ships clang-18
     steps:
       - uses: actions/checkout@v4
         with:
